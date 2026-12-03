@@ -1,6 +1,8 @@
 import io
 import re
 import csv
+import socket
+import ipaddress
 import logging
 from datetime import datetime
 
@@ -9,6 +11,44 @@ import httpx
 
 logging.basicConfig(level=logging.INFO, format="[NEXUS] %(message)s")
 logger = logging.getLogger("nexus.ingestion")
+
+
+MAX_FETCH_BYTES = 1_000_000
+
+
+def fetch_public_url(url: str) -> str:
+    """GET a public http(s) page. Private, loopback and metadata addresses are refused,
+    on every redirect, and the connection is pinned to the address that was checked."""
+    target = httpx.URL(url)
+    with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+        for _ in range(4):
+            if target.scheme not in ("http", "https") or not target.host or target.userinfo:
+                raise ValueError("Only public http(s) URLs are allowed")
+            port = target.port or (443 if target.scheme == "https" else 80)
+            if port not in (80, 443):
+                raise ValueError("Only ports 80 and 443 are allowed")
+            addresses = [a[4][0] for a in socket.getaddrinfo(target.host, port, type=socket.SOCK_STREAM)]
+            if not addresses or not all(ipaddress.ip_address(a).is_global for a in addresses):
+                raise ValueError("URL does not point to a public address")
+            request = client.build_request(
+                "GET", target.copy_with(host=addresses[0]),
+                headers={"Host": target.netloc.decode()},
+                extensions={"sni_hostname": target.host},
+            )
+            response = client.send(request, stream=True)
+            try:
+                if response.is_redirect:
+                    target = target.join(response.headers["location"])
+                    continue
+                body = b""
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) >= MAX_FETCH_BYTES:
+                        break
+                return body[:MAX_FETCH_BYTES].decode(response.encoding or "utf-8", errors="replace")
+            finally:
+                response.close()
+    raise ValueError("Too many redirects")
 
 
 class IngestionEngine:
@@ -40,8 +80,7 @@ class IngestionEngine:
 
     def process_url(self, url: str) -> dict:
         try:
-            response = httpx.get(url, timeout=10, follow_redirects=True)
-            html = response.text
+            html = fetch_public_url(url)
             cleaned = re.sub(r"<[^>]+>", " ", html)
             cleaned = re.sub(r"\s+", " ", cleaned).strip()
             logger.info(f"URL processed — {url[:60]} — {len(cleaned)} chars")
