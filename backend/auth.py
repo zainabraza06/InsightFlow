@@ -4,35 +4,33 @@ Firestore collection: `users`  — each doc keyed by email.
 """
 import json
 import hashlib
+import hmac
 import secrets
 import time
 import os
+import re
 from pathlib import Path
+import jwt
 from fastapi import HTTPException, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-SECRET      = os.getenv("JWT_SECRET", "nexus-dev-secret-change-in-prod")
+SECRET      = os.getenv("JWT_SECRET", "")
+if len(SECRET) < 32:
+    if os.getenv("K_SERVICE"):  # set by Cloud Run
+        raise RuntimeError("JWT_SECRET must be set to a random value of at least 32 characters")
+    SECRET = secrets.token_urlsafe(48)
+    print("[AUTH] JWT_SECRET not set: using a temporary one, logins reset on restart")
+MIN_PASSWORD = 10
 USERS_FILE  = Path(__file__).parent / "users.json"
 _FIRESTORE  = os.environ.get("FIRESTORE_ENABLED", "false").lower() == "true"
 _GCP_PROJECT = os.environ.get("GCP_PROJECT", "insightflow-496519")
 bearer = HTTPBearer(auto_error=False)
 
-try:
-    import jwt as _jwt
-    def _make_token(email: str) -> str:
-        return _jwt.encode({"sub": email, "exp": int(time.time()) + 604800}, SECRET, algorithm="HS256")
-    def _decode_token(token: str) -> str:
-        return _jwt.decode(token, SECRET, algorithms=["HS256"])["sub"]
-except ImportError:
-    import base64 as _b64
-    def _make_token(email: str) -> str:
-        payload = json.dumps({"sub": email, "exp": int(time.time()) + 604800})
-        return _b64.urlsafe_b64encode(payload.encode()).decode()
-    def _decode_token(token: str) -> str:
-        data = json.loads(_b64.urlsafe_b64decode(token + "=="))
-        if data["exp"] < time.time():
-            raise ValueError("expired")
-        return data["sub"]
+def _make_token(email: str) -> str:
+    return jwt.encode({"sub": email, "exp": int(time.time()) + 604800}, SECRET, algorithm="HS256")
+
+def _decode_token(token: str) -> str:
+    return jwt.decode(token, SECRET, algorithms=["HS256"])["sub"]
 
 
 # ── Firestore client (lazy) ────────────────────────────────────────────────────
@@ -72,28 +70,44 @@ def _save_users(users: dict):
     USERS_FILE.write_text(json.dumps(users, indent=2), encoding="utf-8")
 
 def _hash(password: str, salt: str) -> str:
-    return hashlib.sha256((salt + password + SECRET).encode()).hexdigest()
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
+_failures: dict = {}  # email -> recent failed login times (per instance)
+
 def register_user(name: str, email: str, password: str) -> dict:
-    if not name.strip() or not email.strip() or len(password) < 6:
-        raise HTTPException(status_code=422, detail="Name, email, and password (min 6 chars) required")
-    key = email.strip().lower()
+    name, key = str(name).strip(), str(email).strip().lower()
+    if not name or len(name) > 100 or len(key) > 254 or not re.fullmatch(r"[^@\s/]+@[^@\s/]+\.[^@\s/]+", key):
+        raise HTTPException(status_code=422, detail="A name and a valid email are required")
+    _check_password(password)
     if _get_user(key):
         raise HTTPException(status_code=400, detail="Email already registered")
     salt = secrets.token_hex(16)
-    _put_user(key, {"name": name.strip(), "email": key, "salt": salt,
+    _put_user(key, {"name": name, "email": key, "salt": salt,
                     "password": _hash(password, salt), "is_admin": False})
-    return {"token": _make_token(key), "user": {"name": name.strip(), "email": key, "is_admin": False}}
+    return {"token": _make_token(key), "user": {"name": name, "email": key, "is_admin": False}}
+
+
+def _check_password(password):
+    if not isinstance(password, str) or not MIN_PASSWORD <= len(password) <= 128:
+        raise HTTPException(status_code=422, detail=f"Password must be {MIN_PASSWORD} to 128 characters")
 
 
 def login_user(email: str, password: str) -> dict:
-    key = email.strip().lower()
-    u = _get_user(key)
-    if not u or _hash(password, u["salt"]) != u["password"]:
+    key = str(email).strip().lower()
+    now = time.time()
+    recent = [t for t in _failures.get(key, []) if now - t < 900]
+    if len(recent) >= 5:
+        raise HTTPException(status_code=429, detail="Too many failed logins. Try again in 15 minutes")
+    u = _get_user(key) if key and "/" not in key else None
+    ok = (isinstance(password, str) and len(password) <= 128 and u is not None
+          and hmac.compare_digest(_hash(password, u["salt"]), u["password"]))
+    if not ok:
+        _failures[key] = recent + [now]
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    _failures.pop(key, None)
     return {"token": _make_token(key), "user": {"name": u["name"], "email": key, "is_admin": u.get("is_admin", False)}}
 
 
@@ -101,9 +115,12 @@ def get_current_user(creds: HTTPAuthorizationCredentials = Security(bearer)) -> 
     if not creds:
         raise HTTPException(status_code=401, detail="Authentication required")
     try:
-        return _decode_token(creds.credentials)
+        email = _decode_token(creds.credentials)
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    if not _get_user(email):
+        raise HTTPException(status_code=401, detail="Account no longer exists")
+    return email
 
 
 def get_user_info(email: str) -> dict:
@@ -121,8 +138,9 @@ def update_user(email: str, name: str | None = None, password: str | None = None
     if not u:
         raise HTTPException(status_code=404, detail="User not found")
     if name:
-        u["name"] = name.strip()
-    if password and len(password) >= 6:
+        u["name"] = str(name).strip()[:100]
+    if password:
+        _check_password(password)
         salt = secrets.token_hex(16)
         u["salt"] = salt
         u["password"] = _hash(password, salt)
@@ -152,14 +170,17 @@ def get_all_users_list() -> list:
 
 
 def seed_admin():
-    admin_email = "admin@insightflow.ai"
-    if not _get_user(admin_email):
-        salt = secrets.token_hex(16)
-        _put_user(admin_email, {
-            "name": "InsightFlow Admin",
-            "email": admin_email,
-            "salt": salt,
-            "password": _hash("admin12345", salt),
-            "is_admin": True,
-        })
-        print(f"[AUTH] Admin seeded: {admin_email}")
+    """Create the first admin from ADMIN_EMAIL / ADMIN_PASSWORD; there is no default password."""
+    admin_email = os.getenv("ADMIN_EMAIL", "admin@insightflow.ai").strip().lower()
+    password = os.getenv("ADMIN_PASSWORD", "")
+    if len(password) < 16 or _get_user(admin_email):
+        return
+    salt = secrets.token_hex(16)
+    _put_user(admin_email, {
+        "name": "InsightFlow Admin",
+        "email": admin_email,
+        "salt": salt,
+        "password": _hash(password, salt),
+        "is_admin": True,
+    })
+    print("[AUTH] Admin seeded")

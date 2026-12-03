@@ -32,8 +32,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       setState(() => _error = 'Passwords do not match');
       return;
     }
-    if (_passCtrl.text.length < 6) {
-      setState(() => _error = 'Password must be at least 6 characters');
+    if (_passCtrl.text.length < 10) {
+      setState(() => _error = 'Password must be at least 10 characters');
       return;
     }
     setState(() { _loading = true; _error = ''; });

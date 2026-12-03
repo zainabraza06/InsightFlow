@@ -25,7 +25,7 @@ export default function SettingsPage() {
     setProfileMsg("");
     setProfileErr("");
     if (password && password !== confirm) { setProfileErr("Passwords do not match"); return; }
-    if (password && password.length < 6) { setProfileErr("Password must be at least 6 characters"); return; }
+    if (password && password.length < 10) { setProfileErr("Password must be at least 10 characters"); return; }
     setProfileLoading(true);
     try {
       const updated = await authApi.updateProfile({ name: name || undefined, password: password || undefined });

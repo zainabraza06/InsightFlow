@@ -24,8 +24,8 @@ export default function RegisterPage() {
       setError("Passwords do not match");
       return;
     }
-    if (form.password.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (form.password.length < 10) {
+      setError("Password must be at least 10 characters");
       return;
     }
     setLoading(true);
@@ -72,7 +72,7 @@ export default function RegisterPage() {
             <Input
               label="Password"
               type="password"
-              placeholder="Min 6 characters"
+              placeholder="Min 10 characters"
               value={form.password}
               onChange={(e) => update("password", e.target.value)}
               required
