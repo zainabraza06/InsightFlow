@@ -3,10 +3,12 @@ node_modules/
 npm-debug.log
 yarn-error.log
 .next/
+*.tsbuildinfo
 frontend-next/.env.local
 
 /.claude/
 # Test and dev artifacts
+*.zip
 backend/test_*.py
 backend/conftest.py
 antigravity_trace*.json
@@ -23,13 +25,8 @@ backend/history.json
 !package-lock.json
 !tsconfig*.json
 !next*.json
-!antigravity_trace.json
 !nexus_mobile/**/*.json
 !frontend-next/**/*.json
-
-
-
-/.claude
 
 # Python
 __pycache__/
@@ -78,6 +75,8 @@ Thumbs.db
 
 # Dart / Flutter
 .dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
 .packages
 .pub-cache/
 .pub/
