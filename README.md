@@ -151,7 +151,7 @@ JSON robustness: all agent responses parsed with `JSONDecoder.raw_decode()` whic
 | LLM Provider 2 | Groq — llama-3.3-70b-versatile, mixtral-8x7b, llama-3.1-8b |
 | LLM Fallback | Google Gemini via Vertex AI (GCP) or AI Studio |
 | AI Runtime | Google ADK (graceful fallback if not installed) |
-| Auth | JWT (PyJWT), SHA-256 + salt |
+| Auth | JWT (PyJWT), scrypt password hashing |
 | Ingestion | PyMuPDF (PDF), httpx (URL), csv.DictReader (CSV) |
 | Real Actions | smtplib (Gmail), gspread (Sheets), httpx (Slack) |
 | Storage (prod) | Google Cloud Firestore (Native mode) |
@@ -248,6 +248,7 @@ Create `backend/.env`:
 GOOGLE_API_KEY=your_gemini_key
 OPENROUTER_API_KEY=your_openrouter_key
 GROQ_API_KEY=your_groq_key
+JWT_SECRET=random_string_of_32_or_more_characters
 
 # Optional — Steps 2-4 fall back to simulation without these
 SMTP_USER=your@gmail.com
@@ -312,11 +313,9 @@ gcloud run deploy insightflow-backend \
   --allow-unauthenticated \
   --port 8080 \
   --memory 1Gi \
-  --set-secrets "GOOGLE_API_KEY=GOOGLE_API_KEY:latest,..." \
+  --set-secrets "GOOGLE_API_KEY=GOOGLE_API_KEY:latest,JWT_SECRET=JWT_SECRET:latest,..." \
   --set-env-vars "GCP_PROJECT=insightflow-496519,GCP_LOCATION=us-central1,FIRESTORE_ENABLED=true"
 ```
-
-See `GCP_DEPLOY.md` for the full step-by-step guide including IAM roles, Secret Manager setup, and Firestore configuration.
 
 ### Frontend — Vercel
 
@@ -389,6 +388,9 @@ No code changes needed — the env var switches the backend transparently.
 | `GOOGLE_API_KEY` | Yes | Gemini API key (AI Studio fallback) |
 | `OPENROUTER_API_KEY` | Recommended | Primary LLM — free tier |
 | `GROQ_API_KEY` | Recommended | Secondary LLM — free tier, faster |
+| `JWT_SECRET` | Cloud: yes | Signs login tokens, 32+ random characters |
+| `ADMIN_PASSWORD` | Optional | Creates the first admin (16+ characters, no default) |
+| `ALLOWED_ORIGINS` | Optional | Comma-separated web origins allowed by CORS |
 | `GCP_PROJECT` | Cloud only | GCP project ID for Vertex AI |
 | `GCP_LOCATION` | Cloud only | GCP region (e.g. `us-central1`) |
 | `FIRESTORE_ENABLED` | Cloud only | Set `true` to use Firestore instead of JSON |
@@ -449,7 +451,7 @@ aiseekho/
 │   ├── constraints.py       # Pure Python constraint checker
 │   ├── simulator.py         # Chain executor + real integrations
 │   ├── real_actions.py      # Gmail SMTP, Google Sheets, Slack webhook
-│   ├── auth.py              # JWT + SHA-256+salt + admin roles
+│   ├── auth.py              # JWT + scrypt + admin roles
 │   ├── history_store.py     # Per-user history (Firestore or JSON)
 │   ├── feedback_store.py    # Domain feedback + learning context
 │   ├── Dockerfile           # Cloud Run container
@@ -467,8 +469,6 @@ aiseekho/
 │       ├── screens/         # login, register, input, debate, chain, history
 │       ├── services/        # api_service.dart, auth_service.dart
 │       └── config.dart      # Base URL (points to Cloud Run in production)
-│
-└── GCP_DEPLOY.md            # Full GCP deployment guide
 ```
 
 ---
@@ -489,7 +489,7 @@ aiseekho/
 - [x] Agent learning loop — feedback ratings injected per domain
 - [x] Web frontend — Next.js 14 + TypeScript + Tailwind, dark theme; Quick Seeds with pre-built CSV + text scenarios (Supply Chain / Hospital / Agri Export); CSV textarea; Load demo button
 - [x] Mobile app — Flutter, full feature parity
-- [x] JWT authentication — SHA-256+salt, per-user history
+- [x] JWT authentication — scrypt hashing, per-user history
 - [x] Admin panel — user management, feedback stats, domain breakdown
 - [x] Deployed — GCP Cloud Run (backend) + Vercel (frontend) + Firestore (storage)
 - [x] OpenRouter primary + Groq secondary + Vertex AI fallback LLM chain
