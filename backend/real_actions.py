@@ -14,6 +14,7 @@ If any variable is missing the step falls back to a rich simulation
 so the demo never crashes.
 """
 
+import html as html_lib
 import json
 import logging
 import os
@@ -39,31 +40,35 @@ SLACK_WEBHOOK   = os.environ.get("SLACK_WEBHOOK_URL", "")
 # ── Step 2 — Real email notification ─────────────────────────────────────────
 def step2_notify_stakeholders(action_text: str, domain: str, insight: str) -> dict:
     """Send a real HTML stakeholder alert email."""
+    domain = " ".join(str(domain).split())[:60]
     if not (SMTP_USER and SMTP_PASS and NOTIFY_EMAIL):
         logger.info("[REAL-ACTIONS] Email not configured — rich simulation")
         return _sim_email(action_text, domain)
 
     subject = f"[InsightFlow Alert] {domain} — Autonomous Action Triggered"
+    safe_domain = html_lib.escape(domain)
+    safe_action = html_lib.escape(str(action_text)[:1000])
+    safe_insight = html_lib.escape(str(insight)[:2000])
     html = f"""
     <html><body style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto">
       <div style="background:#050508;padding:20px;border-radius:8px 8px 0 0">
         <h2 style="color:#4f8ef7;margin:0">InsightFlow Autonomous Agent Alert</h2>
         <p style="color:#94a3b8;margin:6px 0 0 0;font-size:13px">
-          {domain} Domain · {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}
+          {safe_domain} Domain · {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}
         </p>
       </div>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:0 0 8px 8px;padding:20px">
         <h3 style="color:#1e293b;margin-top:0">🔍 Insight Detected</h3>
         <p style="background:#fef3c7;border-left:4px solid #f59e0b;padding:10px 14px;border-radius:4px">
-          {insight}
+          {safe_insight}
         </p>
         <h3 style="color:#1e293b">⚡ Action Triggered</h3>
-        <p style="color:#334155">{action_text}</p>
+        <p style="color:#334155">{safe_action}</p>
         <h3 style="color:#1e293b">📊 System Status</h3>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <tr style="background:#f1f5f9">
             <td style="padding:8px;border:1px solid #e2e8f0;font-weight:bold">Domain</td>
-            <td style="padding:8px;border:1px solid #e2e8f0">{domain}</td>
+            <td style="padding:8px;border:1px solid #e2e8f0">{safe_domain}</td>
           </tr>
           <tr>
             <td style="padding:8px;border:1px solid #e2e8f0;font-weight:bold">Triggered at</td>
@@ -98,7 +103,7 @@ def step2_notify_stakeholders(action_text: str, domain: str, insight: str) -> di
         return {
             "real": True,
             "channel": "email",
-            "to": NOTIFY_EMAIL,
+            "to": "configured recipient",
             "subject": subject,
             "sent_at": datetime.utcnow().isoformat(),
             "http_status": 250,
@@ -106,7 +111,7 @@ def step2_notify_stakeholders(action_text: str, domain: str, insight: str) -> di
     except Exception as exc:
         logger.warning(f"[REAL-ACTIONS] Email failed ({exc}) — falling back to simulation")
         result = _sim_email(action_text, domain)
-        result["fallback_reason"] = str(exc)
+        result["fallback_reason"] = "delivery failed, see server logs"
         return result
 
 
@@ -115,7 +120,7 @@ def _sim_email(action_text: str, domain: str) -> dict:
     return {
         "real": False,
         "channel": "email_simulated",
-        "to": NOTIFY_EMAIL or "stakeholders@company.com",
+        "to": "stakeholders",
         "subject": f"[InsightFlow Alert] {domain} — Autonomous Action Triggered",
         "body_preview": action_text[:120],
         "sent_at": datetime.utcnow().isoformat(),
@@ -178,7 +183,7 @@ def step3_update_system_state(domain: str, state_data: dict) -> dict:
     except Exception as exc:
         logger.warning(f"[REAL-ACTIONS] Sheet update failed ({exc}) — falling back")
         result = _sim_sheet(domain, state_data)
-        result["fallback_reason"] = str(exc)
+        result["fallback_reason"] = "delivery failed, see server logs"
         return result
 
 
@@ -211,6 +216,10 @@ def step4_launch_mitigation(action_text: str, domain: str, cost_pkr: int) -> dic
         logger.info("[REAL-ACTIONS] Slack webhook not configured — rich simulation")
         return _sim_webhook(action_text, domain, cost_pkr)
 
+    def _mrkdwn(value):
+        return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    domain, action_text = _mrkdwn(domain)[:60], _mrkdwn(action_text)
     payload = {
         "text": f"*[InsightFlow Mitigation Launch]* {domain}",
         "blocks": [
@@ -240,14 +249,13 @@ def step4_launch_mitigation(action_text: str, domain: str, cost_pkr: int) -> dic
         return {
             "real": True,
             "channel": "slack_webhook",
-            "webhook_url": SLACK_WEBHOOK[:40] + "...",
             "http_status": r.status_code,
             "fired_at": datetime.utcnow().isoformat(),
         }
     except Exception as exc:
         logger.warning(f"[REAL-ACTIONS] Webhook failed ({exc}) — falling back")
         result = _sim_webhook(action_text, domain, cost_pkr)
-        result["fallback_reason"] = str(exc)
+        result["fallback_reason"] = "delivery failed, see server logs"
         return result
 
 

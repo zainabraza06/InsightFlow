@@ -51,8 +51,8 @@ def save_feedback(
         "user_email": user_email,
         "analysis_id": analysis_id,
         "rating": max(1, min(5, int(rating))),
-        "domain": domain,
-        "comment": comment.strip(),
+        "domain": str(domain)[:60],
+        "comment": str(comment).strip()[:300],
         "agent_confidences": agent_confidences or {},
     }
     if _FIRESTORE:
@@ -113,7 +113,7 @@ def get_global_stats() -> dict:
         "avg_rating": round(avg, 2),
         "by_domain": {k: {"count": v["count"], "avg_rating": round(v["total"] / v["count"], 2)}
                       for k, v in by_domain.items()},
-        "recent": entries[:5],
+        "recent": [{k: e.get(k) for k in ("rating", "domain", "timestamp")} for e in entries[:5]],
     }
 
 
