@@ -15,6 +15,9 @@ COPY . .
 # Remove local .env — secrets come from Secret Manager / Cloud Run env vars
 RUN rm -f .env
 
+RUN useradd --create-home app && chown -R app /app
+USER app
+
 EXPOSE 8080
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
