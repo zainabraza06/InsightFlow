@@ -50,12 +50,14 @@ class ApiService {
   }
 
   Future<Map<String, dynamic>> getState() async {
-    final res = await http.get(Uri.parse('${AppConfig.baseUrl}/state'));
+    final res = await http.get(Uri.parse('${AppConfig.baseUrl}/state'),
+        headers: await AuthService.authHeaders());
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
   Future<List<dynamic>> getLogs() async {
-    final res = await http.get(Uri.parse('${AppConfig.baseUrl}/logs'));
+    final res = await http.get(Uri.parse('${AppConfig.baseUrl}/logs'),
+        headers: await AuthService.authHeaders());
     return (jsonDecode(res.body) as Map<String, dynamic>)['logs'] as List<dynamic>;
   }
 

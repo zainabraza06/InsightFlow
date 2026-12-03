@@ -1,12 +1,14 @@
+import copy
 import json
 from dotenv import load_dotenv
 load_dotenv()
 import logging
 import os
+import time
 from pathlib import Path
 from datetime import datetime
 
-from fastapi import FastAPI, Form, UploadFile, File, Depends, HTTPException
+from fastapi import FastAPI, Form, UploadFile, File, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,7 +18,7 @@ from contradiction import ContradictionEngine
 from constraints import ConstraintChecker, DEFAULT_CONSTRAINTS
 from agents import ConsensusEngine, ExecutorAgent
 from sdk_agents import SDKConsensusEngine
-from simulator import ActionSimulator, state_store
+from simulator import ActionSimulator, new_state
 from auth import register_user, login_user, get_current_user, get_user_info, update_user, is_admin_user, get_all_users_list, seed_admin, toggle_user_admin_role
 import history_store
 import feedback_store
@@ -27,13 +29,60 @@ seed_admin()
 logging.basicConfig(level=logging.INFO, format="[NEXUS] %(message)s")
 logger = logging.getLogger("nexus.main")
 
-app = FastAPI(title="InsightFlow", version="2.0")
+_PROD = bool(os.getenv("K_SERVICE"))
+app = FastAPI(title="InsightFlow", version="2.0",
+              docs_url=None if _PROD else "/docs", redoc_url=None,
+              openapi_url=None if _PROD else "/openapi.json")
+ALLOWED_ORIGINS = os.getenv(
+    "ALLOWED_ORIGINS", "https://insight-flow-zainab.vercel.app,http://localhost:3000"
+).split(",")
+MAX_BODY_BYTES = 6_000_000
+
+
+@app.middleware("http")
+async def limit_and_harden(request: Request, call_next):
+    if request.method in ("POST", "PUT"):
+        length = request.headers.get("content-length")
+        if length is None or not length.isdigit():
+            return JSONResponse({"detail": "Content-Length required"}, status_code=411) \
+                if request.headers.get("transfer-encoding") else await call_next(request)
+        if int(length) > MAX_BODY_BYTES:
+            return JSONResponse({"detail": "Request too large"}, status_code=413)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# Added after the middleware above so CORS headers are also set on its error replies
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+# Pipeline state is private to each user (held in memory, per instance)
+_states: dict = {}
+_calls: dict = {}
+
+
+def user_state(user: str) -> dict:
+    return _states.setdefault(user, new_state())
+
+
+def limited_user(user: str = Depends(get_current_user)) -> str:
+    """Authentication plus a per-user cap on the expensive pipeline calls."""
+    now = time.time()
+    recent = [t for t in _calls.get(user, []) if now - t < 3600]
+    if len(recent) >= 60:
+        raise HTTPException(status_code=429, detail="Hourly limit reached")
+    _calls[user] = recent + [now]
+    return user
+
 
 FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
 
@@ -149,14 +198,18 @@ async def ingest(
     topic: str = Form(default=""),
     include_feed: str = Form(default="false"),
     file: UploadFile = File(default=None),
+    user: str = Depends(limited_user),
 ):
+    state_store = user_state(user)
     engine = IngestionEngine()
     contradiction_engine = ContradictionEngine()
 
     sources = []
 
     if file and file.filename:
-        file_bytes = await file.read()
+        file_bytes = await file.read(5_000_001)
+        if len(file_bytes) > 5_000_000:
+            raise HTTPException(status_code=413, detail="File too large (5 MB max)")
         sources.append({"type": "pdf", "data": file_bytes})
 
     if text.strip():
@@ -218,7 +271,8 @@ async def ingest(
 
 
 @app.post("/analyze")
-async def analyze(body: dict):
+async def analyze(body: dict, user: str = Depends(limited_user)):
+    state_store = user_state(user)
     if not state_store.get("ingestion_result"):
         return JSONResponse({"error": "Call /ingest first"}, status_code=400)
 
@@ -267,28 +321,29 @@ async def analyze(body: dict):
 
 
 @app.post("/execute")
-async def execute(body: dict):
-    chain = body.get("chain", [])
-    domain = body.get("domain", state_store.get("active_domain", "Business"))
+async def execute(body: dict, user: str = Depends(limited_user)):
+    state_store = user_state(user)
+    # Only the chain this server produced is executed: its text goes into real email and Slack
+    analysis = state_store.get("analysis_result")
+    if not analysis:
+        return JSONResponse({"error": "Run /analyze first"}, status_code=400)
+    chain = copy.deepcopy(analysis.get("action_chain", []))
+    domain = state_store.get("active_domain") or "Business"
 
-    if not chain and state_store.get("analysis_result"):
-        chain = state_store["analysis_result"].get("action_chain", [])
-
-    simulator = ActionSimulator()
-    result = simulator.execute_chain(chain, domain)
+    result = ActionSimulator(state_store).execute_chain(chain, domain)
     state_store["last_updated"] = datetime.utcnow().isoformat()
     return JSONResponse(result)
 
 
 @app.get("/state")
-def get_state():
-    safe = {k: v for k, v in state_store.items() if k not in ("ingestion_result", "analysis_result")}
+def get_state(user: str = Depends(get_current_user)):
+    safe = {k: v for k, v in user_state(user).items() if k not in ("ingestion_result", "analysis_result")}
     return JSONResponse(safe)
 
 
 @app.get("/logs")
-def get_logs():
-    return JSONResponse({"logs": state_store["execution_log"]})
+def get_logs(user: str = Depends(get_current_user)):
+    return JSONResponse({"logs": user_state(user)["execution_log"]})
 
 
 @app.get("/baseline-comparison")
@@ -331,8 +386,9 @@ def baseline_comparison():
 
 
 @app.post("/what-if")
-async def what_if(body: dict):
+async def what_if(body: dict, user: str = Depends(limited_user)):
     """Re-run ExecutorAgent + ConstraintChecker with modified constraints — counterfactual analysis."""
+    state_store = user_state(user)
     if not state_store.get("analysis_result"):
         return JSONResponse({"error": "Run /analyze first"}, status_code=400)
 

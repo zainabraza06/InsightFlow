@@ -12,33 +12,34 @@ from real_actions import (
 logging.basicConfig(level=logging.INFO, format="[InsightFlow] %(message)s")
 logger = logging.getLogger("insightflow.simulator")
 
-state_store = {
-    "status": "idle",
-    "last_input_summary": None,
-    "active_domain": None,
-    "sources_ingested": 0,
-    "sources_trusted": 0,
-    "sources_excluded": 0,
-    "contradictions_found": 0,
-    "actions_total": 0,
-    "actions_completed": 0,
-    "actions_failed": 0,
-    "actions_recovered": 0,
-    "actions_modified_by_constraints": 0,
-    "current_action": None,
-    "chain_progress": [],
-    "before_state": {},
-    "after_state": {},
-    "execution_log": [],
-    "total_cost_pkr": 0,
-    "total_latency_ms": 0,
-    "last_updated": None,
-    "ingestion_result": None,
-    "analysis_result": None,
-}
+def new_state() -> dict:
+    return {
+        "status": "idle",
+        "last_input_summary": None,
+        "active_domain": None,
+        "sources_ingested": 0,
+        "sources_trusted": 0,
+        "sources_excluded": 0,
+        "contradictions_found": 0,
+        "actions_total": 0,
+        "actions_completed": 0,
+        "actions_failed": 0,
+        "actions_recovered": 0,
+        "actions_modified_by_constraints": 0,
+        "current_action": None,
+        "chain_progress": [],
+        "before_state": {},
+        "after_state": {},
+        "execution_log": [],
+        "total_cost_pkr": 0,
+        "total_latency_ms": 0,
+        "last_updated": None,
+        "ingestion_result": None,
+        "analysis_result": None,
+    }
 
 
-def _snapshot() -> dict:
+def _snapshot(state_store: dict) -> dict:
     return {
         "status": state_store["status"],
         "actions_completed": state_store["actions_completed"],
@@ -51,42 +52,45 @@ def _snapshot() -> dict:
 
 class ActionSimulator:
 
+    def __init__(self, state: dict):
+        self.state = state
+
     def add_log(self, message: str):
         entry = {
             "timestamp": datetime.utcnow().isoformat(),
             "time_display": datetime.utcnow().strftime("%H:%M:%S"),
             "message": message,
         }
-        state_store["execution_log"].append(entry)
+        self.state["execution_log"].append(entry)
         logger.info(message)
 
     def execute_chain(self, chain: list, domain: str) -> dict:
-        state_store["status"] = "executing"
-        state_store["execution_log"] = []
-        state_store["total_cost_pkr"] = 0
-        state_store["total_latency_ms"] = 0
-        state_store["actions_completed"] = 0
-        state_store["actions_failed"] = 0
-        state_store["actions_recovered"] = 0
+        self.state["status"] = "executing"
+        self.state["execution_log"] = []
+        self.state["total_cost_pkr"] = 0
+        self.state["total_latency_ms"] = 0
+        self.state["actions_completed"] = 0
+        self.state["actions_failed"] = 0
+        self.state["actions_recovered"] = 0
 
         # Pull the final insight from analysis result for email body
         insight = ""
-        if state_store.get("analysis_result"):
+        if self.state.get("analysis_result"):
             insight = (
-                state_store["analysis_result"]
+                self.state["analysis_result"]
                 .get("resolved", {})
                 .get("final_insight", "")
             )
 
-        before = _snapshot()
-        state_store["before_state"] = before
+        before = _snapshot(self.state)
+        self.state["before_state"] = before
         self.add_log(
             f"[InsightFlow] Chain execution started — {len(chain)} actions — domain: {domain}"
         )
 
         for action in chain:
             step = action.get("step", 0)
-            state_store["current_action"] = action.get("action", "")
+            self.state["current_action"] = action.get("action", "")
 
             # ── Step 3 failure injection (40% chance) ─────────────────────────
             if step == 3 and random.random() < 0.40:
@@ -106,42 +110,42 @@ class ActionSimulator:
                     "[InsightFlow] Retry succeeded. Sheet write confirmed. Chain resuming."
                 )
                 action["status"] = "RECOVERED"
-                state_store["actions_failed"] += 1
-                state_store["actions_recovered"] += 1
+                self.state["actions_failed"] += 1
+                self.state["actions_recovered"] += 1
 
             result = self.execute_single(action, step, domain, insight)
             action["real_result"] = result
 
-        after = _snapshot()
+        after = _snapshot(self.state)
         after["status"] = "completed"
-        state_store["after_state"] = after
-        state_store["status"] = "completed"
-        state_store["last_updated"] = datetime.utcnow().isoformat()
+        self.state["after_state"] = after
+        self.state["status"] = "completed"
+        self.state["last_updated"] = datetime.utcnow().isoformat()
 
         # Update Google Sheets with the final completed system state to ensure no ambiguity
         final_state = {
             "status": "completed",
-            "actions_completed": state_store.get("actions_completed", 5),
-            "total_cost_pkr": state_store.get("total_cost_pkr", 0),
+            "actions_completed": self.state.get("actions_completed", 5),
+            "total_cost_pkr": self.state.get("total_cost_pkr", 0),
             "risk_level": "REDUCED",
             "domain": domain,
         }
         step3_update_system_state(domain, final_state)
 
         self.add_log(
-            f"[InsightFlow] Chain complete — cost PKR {state_store['total_cost_pkr']} — "
-            f"latency {state_store['total_latency_ms']}ms"
+            f"[InsightFlow] Chain complete — cost PKR {self.state['total_cost_pkr']} — "
+            f"latency {self.state['total_latency_ms']}ms"
         )
 
         return {
             "chain": chain,
             "before_state": before,
             "after_state": after,
-            "total_cost_pkr": state_store["total_cost_pkr"],
-            "total_latency_ms": state_store["total_latency_ms"],
-            "failures": state_store["actions_failed"],
-            "recovered": state_store["actions_recovered"],
-            "log": state_store["execution_log"],
+            "total_cost_pkr": self.state["total_cost_pkr"],
+            "total_latency_ms": self.state["total_latency_ms"],
+            "failures": self.state["actions_failed"],
+            "recovered": self.state["actions_recovered"],
+            "log": self.state["execution_log"],
         }
 
     def execute_single(
@@ -165,9 +169,9 @@ class ActionSimulator:
         elif step == 3:
             # Real Google Sheets: update system state dashboard
             state_snapshot = {
-                "status": state_store.get("status", "executing"),
-                "actions_completed": state_store.get("actions_completed", 0),
-                "total_cost_pkr": state_store.get("total_cost_pkr", 0),
+                "status": self.state.get("status", "executing"),
+                "actions_completed": self.state.get("actions_completed", 0),
+                "total_cost_pkr": self.state.get("total_cost_pkr", 0),
                 "risk_level": "REDUCING",
                 "domain": domain,
             }
@@ -207,10 +211,10 @@ class ActionSimulator:
             )
 
         latency = int((time.time() - t_start) * 1000)
-        state_store["actions_completed"] += 1
-        state_store["total_cost_pkr"] += cost
-        state_store["total_latency_ms"] += latency
-        state_store["last_updated"] = datetime.utcnow().isoformat()
+        self.state["actions_completed"] += 1
+        self.state["total_cost_pkr"] += cost
+        self.state["total_latency_ms"] += latency
+        self.state["last_updated"] = datetime.utcnow().isoformat()
 
         if action.get("status") != "RECOVERED":
             action["status"] = "DONE"
